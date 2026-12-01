@@ -6,7 +6,7 @@ import type {Diagnostic} from 'vscode-languageserver-protocol';
 
 import {Analyzer, type AnalysisResult} from '../worker/analyzer.ts';
 import {MemFs} from './memfs.ts';
-import {toPosix} from '../project.ts';
+import {parseProject, toPosix} from '../project.ts';
 import {pathToUri, JSMODULE_SCHEME} from '../convert.ts';
 import {jsModuleMap} from '../../../src/jsmodule/index.ts';
 import {installNodeHost} from '../nodehost.ts';
@@ -126,6 +126,41 @@ describe('analyzer', () => {
     expect(analysis).toBeDefined();
     const headerPosix = toPosix('/proj/inc/header.inc');
     expect(analysis!.touchedFiles.has(headerPosix)).toBe(true);
+  });
+
+  it('expands a .jsinput glob over disk files and unsaved buffers', async () => {
+    const fs = new MemFs();
+    const main = '.jsinput found, "data/*.txt"\n.jsbegin\n' +
+                 'if (found.length !== 2) throw new Error(`saw ${found.length}`);\n.jsend\n';
+    const result = await runAnalyzer(fs, [
+      {path: '/proj/data/unsaved.txt', text: 'b'},
+      {path: '/proj/main.s', text: main},
+    ], {
+      rootDir: '/proj',
+      json: JSON.stringify({
+        projects: [{name: 'main', sources: ['main.s'], includePaths: ['.'],
+                    allowJavascript: true}],
+      }),
+      extraFiles: {'data/saved.txt': 'a'},
+    });
+    expect([...result.diagnostics.values()].flat().map(messageOf)).toEqual([]);
+  });
+
+  it('expands a .jsinput glob over a pushed file snapshot', async () => {
+    const analyzer = new Analyzer({workspaceRoot: '/proj', debounceMs: 0});
+    const main = '.jsinput found, "data/*.txt"\n.jsbegin\n' +
+                 'if (found.length !== 1) throw new Error(`saw ${found.length}`);\n.jsend\n';
+    analyzer.setFiles(new Map([['/proj/main.s', main], ['/proj/data/saved.txt', 'a']]));
+    analyzer.setProject(parseProject('/proj/js65.json', JSON.stringify({
+      projects: [{name: 'main', sources: ['main.s'], includePaths: ['.'],
+                  allowJavascript: true}],
+    })));
+    // A parsed config leaves expansion to the loader.
+    analyzer.projects[0].sources = ['/proj/main.s'];
+    analyzer.open(pathToUri('/proj/main.s'), main, 1);
+    await analyzer.settled();
+    const result = analyzer.getResult()!;
+    expect([...result.diagnostics.values()].flat().map(messageOf)).toEqual([]);
   });
 
   it('captures a definition in the symbol index', async () => {

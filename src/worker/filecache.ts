@@ -94,6 +94,23 @@ export class FileCache {
     return this.get(path) !== undefined;
   }
 
+  /** Entries directly under `dir`, in `FileCallbacks.listDir` form. */
+  listDir(dir: string): string[] {
+    const posix = toPosix(dir);
+    const prefix = posix.endsWith('/') ? posix : `${posix}/`;
+    const out = new Set<string>();
+    // The cache has no working directory, so '.' lists nothing.
+    for (const layer of posix ? [this.disk, this.buffers] : []) {
+      for (const path of layer.keys()) {
+        if (!path.startsWith(prefix)) continue;
+        const slash = path.indexOf('/', prefix.length);
+        out.add(path.slice(prefix.length, slash < 0 ? path.length : slash + 1));
+      }
+    }
+    if (!out.size) throw new Error(`ENOENT ${posix}`);
+    return [...out];
+  }
+
   /** Number of entries in the disk layer. Diagnostic; the buffer layer is separate. */
   get size(): number {
     return this.disk.size;
@@ -115,6 +132,7 @@ export class FileCache {
     };
     return {
       readText,
+      listDir: dir => this.listDir(dir),
       resolveText: searchFiles(readText),
       resolveBinary: searchFiles((base, rel) => {
         const posix = joinDir(toPosix(base), toPosix(rel));

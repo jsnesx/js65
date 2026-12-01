@@ -15,6 +15,8 @@ import {nodeHostPort, type HostPort, type WorkerPort} from '../src/worker/port.t
 import {CANCEL_BYTE_LENGTH, PROTOCOL_VERSION, cancelSignal, collectTransfers, fromWireError,
         isCancelled, isCorrelated, requestCancel, resetCancel, sharedMemoryAvailable,
         toWireError, type Res} from '../src/worker/protocol.ts';
+import {setJsEngine} from '../src/driver/js/engine.ts';
+import {functionEngine} from '../src/driver/js/function.ts';
 
 const HEADER = `
 .segment "HEADER" :bank $00 :size $0010 :mem $0000 :off $00000
@@ -220,6 +222,25 @@ describe('worker file map', function() {
     const rom = result.outputs[0].data;
     const text = new TextDecoder().decode(rom.slice(0x10, 0x10 + 'DEEP = $42\n'.length));
     expect(text).toBe('DEEP = $42\n');
+  });
+
+  it('lists the files and directories directly under a directory', function() {
+    const cache = new FileCache();
+    cache.reset(new Map([['/proj/a.s', ''], ['/proj/sub/b.s', ''], ['/proj/sub/c.s', '']]));
+    cache.openBuffer('/proj/new.s', '');
+    expect(cache.callbacks().listDir!('/proj').sort()).toEqual(['a.s', 'new.s', 'sub/']);
+    expect(() => cache.listDir('/proj/nope')).toThrow('ENOENT');
+    expect(() => cache.listDir('.')).toThrow('ENOENT');
+  });
+
+  it('expands a .jsinput glob', function() {
+    setJsEngine(functionEngine);
+    const files = fixtureFiles();
+    const input = source(`${HEADER}.jsinput found, "/proj/inc/*.inc"\n` +
+        '.segment "PRG"\n.org $8000\n.jsbegin\na.byte(found.length);\n.jsend\n');
+    const result = compile([input], {allowJavascript: true}, fileCallbacksFor(files));
+    setJsEngine(undefined);
+    expect(result.messages.filter(m => m.level === 'error')).toEqual([]);
   });
 
   it('agrees with searchFiles() over the same fixture', function() {

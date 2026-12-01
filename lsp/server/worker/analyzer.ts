@@ -251,8 +251,27 @@ export class Analyzer {
       touched.add(posix);
       return text;
     };
+    // Disk plus unsaved buffers, which only the cache knows about.
+    const listDir = (dir: string): string[] => {
+      const out = new Set<string>();
+      let failure: unknown;
+      try {
+        for (const e of fsImpl.readdirSync(pathFromPosix(dir), {withFileTypes: true})) {
+          out.add(e.isDirectory() ? `${e.name}/` : e.name);
+        }
+      } catch (err) {
+        failure = err;
+      }
+      try {
+        for (const entry of this.cache.listDir(dir)) out.add(entry);
+      } catch {
+        if (failure) throw failure;
+      }
+      return [...out];
+    };
     return {
       readText,
+      listDir,
       resolveText: searchFiles(readText),
       resolveBinary: searchFiles((base, rel) => {
         const posix = joinDir(toPosix(base), toPosix(rel));
