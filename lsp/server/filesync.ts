@@ -48,6 +48,8 @@ export class FileSync {
   /** Directories walked for the current project, re-scanned when one of them changes. */
   private scanned: string[] = [];
 
+  private workspaceRoot: string | undefined;
+
   /** `io` is swappable for tests, and for a host that mounts a virtual tree. */
   constructor(private readonly sink: FileSink,
               private readonly io: PreloadIo = nodePreloadIo()) {}
@@ -55,6 +57,7 @@ export class FileSync {
   /** Full snapshot for a newly loaded (or reloaded) project config. */
   loadProject(config: Js65Config | undefined, workspaceRoot: string): void {
     const snapshot = buildSnapshot(config, [], this.io);
+    this.workspaceRoot = toPosix(workspaceRoot);
     this.scanned = config
         ? [...new Set(config.projects.flatMap(p => [...p.includePaths, ...p.binIncludePaths]))]
         : [toPosix(workspaceRoot)];
@@ -64,6 +67,7 @@ export class FileSync {
   }
 
   ensureStandalone(absFile: string, workspaceRoot: string): void {
+    this.workspaceRoot = toPosix(workspaceRoot);
     const dirs = [dirOf(toPosix(absFile)), toPosix(workspaceRoot)];
     const upserts: PreloadedFiles = new Map();
     for (const dir of dirs) {
@@ -87,11 +91,19 @@ export class FileSync {
   push(absPath: string): void {
     // Already-tracked paths still get through: one that made it into the cache has to be able
     // to leave it again, or a delete would strand a stale entry.
-    if (!isCachablePath(absPath) && !this.known.has(toPosix(absPath))) return;
+    if (!this.isWatched(toPosix(absPath)) && !this.known.has(toPosix(absPath))) return;
     const delta = deltaForPath(absPath, this.io);
     for (const key of delta.upserts.keys()) this.known.add(key);
     for (const key of delta.deletes) this.known.delete(key);
     this.sink.applyFileDelta(delta);
+  }
+
+  /** Hidden and output directories only count below a root, as in scans. */
+  private isWatched(path: string): boolean {
+    const roots = this.workspaceRoot ? [...this.scanned, this.workspaceRoot] : this.scanned;
+    const inside = roots.filter(root => path.startsWith(`${root}/`));
+    if (!inside.length) return isCachablePath(path);
+    return inside.some(root => isCachablePath(path.slice(root.length + 1)));
   }
 
   /** Paths currently believed to be in the worker's disk layer. Diagnostic and test hook. */
