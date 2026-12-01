@@ -2919,10 +2919,12 @@ class Link {
     const segments = names.map((name): DbgSegment => {
       const s = this.segments.get(name)!;
       const def = this.config?.segments.find(d => d.name === name);
+      // Default segments to :rw if its not defined to match ld65 behavior
+      const area = this.segments.get(this.segmentArea.get(name) ?? name) ?? s;
       const out: DbgSegment = {
         name, start: s.memory, size: extent.get(name) ?? 0,
         addrsize: ['default', 'zeropage', 'absolute', 'far', 'long'][s.addressing] ?? 'absolute',
-        readOnly: def ? def.declaredType === 'ro' || def.declaredType === 'overwrite' : !s.isRam,
+        readOnly: def ? def.declaredType === 'ro' || def.declaredType === 'overwrite' : !area.isRam,
       };
       if (!s.isRam) {
         const file = s.out || '%O';
