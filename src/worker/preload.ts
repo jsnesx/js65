@@ -29,6 +29,8 @@ export interface PreloadOptions {
   skipDirectories?: ReadonlySet<string>;
   /** Whether to take dotfiles and dot-directories. Off by default. */
   includeHidden?: boolean;
+  /** Called when `maxFiles` left files unscanned. */
+  onTruncated?: (maxFiles: number) => void;
 }
 
 /**
@@ -47,6 +49,13 @@ interface Resolved {
   maxDepth: number;
   skipDirectories: ReadonlySet<string>;
   includeHidden: boolean;
+}
+
+/** Shared across one call, so a file is only counted once. */
+interface Budget {
+  remaining: number;
+  readonly seen: Set<string>;
+  truncated: boolean;
 }
 
 function resolve(opts: PreloadOptions | undefined): Resolved {
@@ -69,13 +78,24 @@ export function isCachablePath(absPath: string, opts?: PreloadOptions): boolean 
 }
 
 export function scanDirectory(io: PreloadIo, dir: string, opts?: PreloadOptions): string[] {
+  return scanAll(io, [dir], opts);
+}
+
+function scanAll(io: PreloadIo, dirs: Iterable<string>, opts?: PreloadOptions): string[] {
   const resolved = resolve(opts);
-  return scanWith(io, dir, resolved, 0, {remaining: resolved.maxFiles});
+  const budget: Budget = {remaining: resolved.maxFiles, seen: new Set(), truncated: false};
+  const out: string[] = [];
+  // Include paths often repeat across projects.
+  for (const dir of new Set(Array.from(dirs, toPosix))) {
+    out.push(...scanWith(io, dir, resolved, 0, budget));
+  }
+  if (budget.truncated) opts?.onTruncated?.(resolved.maxFiles);
+  return out;
 }
 
 function scanWith(io: PreloadIo, dir: string, opts: Resolved, depth: number,
-                  budget: {remaining: number}): string[] {
-  if (depth > opts.maxDepth || budget.remaining <= 0) return [];
+                  budget: Budget): string[] {
+  if (depth > opts.maxDepth || budget.truncated) return [];
   let entries: string[];
   try {
     entries = io.listDir(dir) ?? [];
@@ -85,15 +105,20 @@ function scanWith(io: PreloadIo, dir: string, opts: Resolved, depth: number,
   }
   const out: string[] = [];
   for (const raw of entries) {
-    if (budget.remaining <= 0) break;
+    if (budget.truncated) break;
     const {name, dir: isDir} = parseEntry(raw);
     if (!opts.includeHidden && isHidden(name)) continue;
     const full = joinDir(toPosix(dir), name);
     if (isDir) {
       if (opts.skipDirectories.has(name)) continue;
       out.push(...scanWith(io, full, opts, depth + 1, budget));
-    } else {
+    } else if (!budget.seen.has(full)) {
+      if (budget.remaining <= 0) {
+        budget.truncated = true;
+        break;
+      }
       budget.remaining--;
+      budget.seen.add(full);
       out.push(full);
     }
   }
@@ -103,12 +128,8 @@ function scanWith(io: PreloadIo, dir: string, opts: Resolved, depth: number,
 /** Reads every file under each directory into a map for the assembler to look it up if needed. */
 export function preloadDirectories(io: PreloadIo, dirs: Iterable<string>,
                                    opts?: PreloadOptions): PreloadedFiles {
-  const resolved = resolve(opts);
-  const budget = {remaining: resolved.maxFiles};
   const files: PreloadedFiles = new Map();
-  for (const dir of dirs) {
-    for (const found of scanWith(io, dir, resolved, 0, budget)) addFile(io, files, found);
-  }
+  for (const found of scanAll(io, dirs, opts)) addFile(io, files, found);
   return files;
 }
 

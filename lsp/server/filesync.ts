@@ -2,7 +2,7 @@
 
 import {nodePreloadIo} from '../../src/driver/preload-node.ts';
 import {isCachablePath, preloadDirectories, preloadPaths, scanDirectory,
-        type PreloadIo} from '../../src/worker/preload.ts';
+        type PreloadIo, type PreloadOptions} from '../../src/worker/preload.ts';
 import type {FileDelta, PreloadedFiles} from '../../src/worker/filecache.ts';
 import {toPosix, type Js65Config} from './project.ts';
 import {dirOf} from '../../src/util.ts';
@@ -12,7 +12,8 @@ export function watchedFilesGlob(): string {
 }
 
 export function buildSnapshot(config: Js65Config | undefined, extraPaths: readonly string[] = [],
-                              io: PreloadIo = nodePreloadIo()): PreloadedFiles {
+                              io: PreloadIo = nodePreloadIo(),
+                              opts?: PreloadOptions): PreloadedFiles {
   // An `.include` may name any file under a search directory, and which one it picks is
   // decided at assemble time, so scan the directories rather than guessing.
   const dirs = config
@@ -25,7 +26,7 @@ export function buildSnapshot(config: Js65Config | undefined, extraPaths: readon
            ...(p.baseRom ? [p.baseRom] : []),
          ])]
       : [];
-  return preloadPaths(io, [...named, ...extraPaths], preloadDirectories(io, dirs));
+  return preloadPaths(io, [...named, ...extraPaths], preloadDirectories(io, dirs, opts));
 }
 
 export function deltaForPath(absPath: string, io: PreloadIo = nodePreloadIo()): FileDelta {
@@ -50,13 +51,19 @@ export class FileSync {
 
   private workspaceRoot: string | undefined;
 
+  private readonly scanOpts: PreloadOptions;
+
   /** `io` is swappable for tests, and for a host that mounts a virtual tree. */
   constructor(private readonly sink: FileSink,
-              private readonly io: PreloadIo = nodePreloadIo()) {}
+              private readonly io: PreloadIo = nodePreloadIo(),
+              onWarn: (message: string) => void = () => {}) {
+    this.scanOpts = {onTruncated: max => onWarn(
+        `js65-lsp: stopped scanning after ${max} files; some includes may not resolve`)};
+  }
 
   /** Full snapshot for a newly loaded (or reloaded) project config. */
   loadProject(config: Js65Config | undefined, workspaceRoot: string): void {
-    const snapshot = buildSnapshot(config, [], this.io);
+    const snapshot = buildSnapshot(config, [], this.io, this.scanOpts);
     this.workspaceRoot = toPosix(workspaceRoot);
     this.scanned = config
         ? [...new Set(config.projects.flatMap(p => [...p.includePaths, ...p.binIncludePaths]))]
@@ -73,7 +80,7 @@ export class FileSync {
     for (const dir of dirs) {
       if (this.scanned.includes(dir)) continue;
       this.scanned.push(dir);
-      for (const found of scanDirectory(this.io, dir)) {
+      for (const found of scanDirectory(this.io, dir, this.scanOpts)) {
         if (this.known.has(found)) continue;
         const content = this.io.readFile(found);
         if (content === undefined) continue;

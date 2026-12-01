@@ -64,7 +64,7 @@ export async function main(opts: ServerOptions = {}): Promise<void> {
   // the JSON-RPC stream this server speaks.
   analyzer.onLog = (msg) => connection.console.error(msg);
 
-  const files = new FileSync(analyzer);
+  const files = new FileSync(analyzer, undefined, msg => connection.console.warn(msg));
   /** Whether a `js65.json` has been located and pushed, so we only discover once. */
   let projectLoaded = false;
 
