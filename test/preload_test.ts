@@ -69,6 +69,23 @@ describe('preload', function() {
     expect(files.size).toBe(1);
   });
 
+  it('counts a file once however often its directory is listed', function() {
+    const truncated: number[] = [];
+    const opts = {onTruncated: (max: number) => { truncated.push(max); }};
+    const all = scanDirectory(fakeIo(TREE), '/proj/inc').length;
+    const files = preloadDirectories(
+        fakeIo(TREE), ['/proj/inc', '/proj/inc', '/proj/inc/'], {...opts, maxFiles: all});
+    expect(files.size).toBe(all);
+    expect(truncated).toEqual([]);
+  });
+
+  it('reports a scan the file cap cut short', function() {
+    const truncated: number[] = [];
+    scanDirectory(fakeIo(TREE), '/proj/inc',
+                  {maxFiles: 1, onTruncated: max => { truncated.push(max); }});
+    expect(truncated).toEqual([1]);
+  });
+
   it('stops recursing past the depth cap', function() {
     expect(scanDirectory(fakeIo(TREE), '/proj/inc', {maxDepth: 0}))
         .toEqual(['/proj/inc/hdr.inc']);
