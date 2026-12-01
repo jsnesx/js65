@@ -22,6 +22,7 @@ export function buildSnapshot(config: Js65Config | undefined, extraPaths: readon
          ...config.projects.flatMap(p => [
            ...p.sources,
            ...(p.linkerConfigPath ? [p.linkerConfigPath] : []),
+           ...(p.baseRom ? [p.baseRom] : []),
          ])]
       : [];
   return preloadPaths(io, [...named, ...extraPaths], preloadDirectories(io, dirs));

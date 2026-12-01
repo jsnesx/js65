@@ -52,6 +52,8 @@ export interface ProjectAnalysis {
   /** Per-module messages, kept so the late pass can discard a replayed module's. */
   readonly moduleMessages: readonly (readonly AssemblerMessage[])[];
   readonly ramSegments: ReadonlySet<string>;
+  /** Pristine base ROM. The linker patches what it is given, so copy. */
+  readonly baseRom?: Uint8Array;
   /** What this run reported, republished while the project is not rerun. */
   readonly messages: readonly AssemblerMessage[];
 }
@@ -517,6 +519,16 @@ export class Analyzer {
     let messages: AssemblerMessage[];
     let modules: readonly Module[] = [];
     let moduleMessages: readonly (readonly AssemblerMessage[])[] = [];
+    let baseRom: Uint8Array | undefined;
+    const romMessages: AssemblerMessage[] = [];
+    if (project.baseRom) {
+      const found = callbacks.resolveBinary([''], project.baseRom)?.content;
+      baseRom = typeof found === 'string' ? new TextEncoder().encode(found) : found;
+      if (!baseRom) {
+        romMessages.push(
+            {level: 'warning', message: `Could not find baseRom: ${project.baseRom}`});
+      }
+    }
     try {
       const inputs: AssemblyInput[] = [];
       for (const s of project.sources) {
@@ -529,7 +541,8 @@ export class Analyzer {
           code: files.readText('', posix),
         });
       }
-      const result = assemble(inputs, asmOpts, callbacks, undefined, token.signal);
+      const result = assemble(inputs, {...asmOpts, baseRom}, callbacks, undefined,
+                              token.signal);
       messages = [...result.messages];
       modules = result.modules;
       moduleMessages = result.moduleMessages;
@@ -558,8 +571,8 @@ export class Analyzer {
     // Anchored since `bucketMessages` drops anything without a location.
     return {project, index, macros, inactiveRegions, touchedFiles: touched, standalone,
             skipped: false, missedFiles, listedDirs, modules, moduleMessages,
-            messages: messages.map(m => anchorToProject(m, project)),
-            ramSegments: collectRamSegments(project, modules)};
+            messages: [...romMessages, ...messages].map(m => anchorToProject(m, project)),
+            baseRom, ramSegments: collectRamSegments(project, modules)};
   }
 
   private runLatePass(
@@ -623,6 +636,7 @@ export class Analyzer {
           linkerConfig: analysis.project.linkerConfig,
           linkerConfigName: analysis.project.linkerConfigPath,
           allowJavascript: analysis.project.allowJavascript,
+          baseRom: analysis.baseRom?.slice(),
         });
         messages = out.messages;
       } catch (err) {
