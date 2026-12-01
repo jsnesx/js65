@@ -740,6 +740,26 @@ describe('analyzer', () => {
     expect(analyzer.getProject('main')!.touchedFiles.has('/proj/base.nes')).toBe(true);
   });
 
+  it('hides the errors that follow a JavaScript failure, in its module only', async () => {
+    const result = await runAnalyzer(new MemFs(), [
+      {path: '/proj/main.s',
+       text: '  early\n.include "settings.s"\n  lda #SETTING\n  farcall\n'},
+      {path: '/proj/settings.s', text: '.jsinput data, "missing.txt"\nSETTING = 1\n'},
+      {path: '/proj/other.s', text: '  unrelated\n'},
+    ], {
+      rootDir: '/proj',
+      json: JSON.stringify({projects: [{name: 'main', sources: ['main.s', 'other.s'],
+                                        includePaths: ['.'], allowJavascript: true}]}),
+    });
+    const messages = [...result.diagnostics.values()].flat()
+        .filter(d => d.severity === 1).map(messageOf).sort();
+    expect(messages).toEqual([
+      'Bad mnemonic: early',
+      'Bad mnemonic: unrelated',
+      'Could not find .jsinput file: missing.txt',
+    ]);
+  });
+
   it('honors allowJavascript so .jsbegin blocks do not error in the editor', async () => {
     const fs = new MemFs();
     const code = '.jsbegin\na.byte(1);\n.jsend\n';
