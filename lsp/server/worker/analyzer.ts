@@ -42,6 +42,8 @@ export interface ProjectAnalysis {
   readonly listedDirs: ReadonlySet<string>;
   /** True if the project was assembled in standalone (no `js65.json`) mode. */
   readonly standalone: boolean;
+  /** Only a skipped `.include` names it, so nothing is published. */
+  readonly skipped: boolean;
   /**
    * Modules the assemble produced, retained so `link()` can run on save
    * without reassembling. Empty when the assemble failed outright.
@@ -417,14 +419,16 @@ export class Analyzer {
       if (token.aborted) return;
       if (isCoveredBy(results, p)) continue;
       const prior = previous.get(p);
-      if (prior?.standalone && config === this.analyzedConfig &&
+      const skipped = this.namedBySkippedInclude(results, p);
+      if (prior?.standalone && prior.skipped === skipped && config === this.analyzedConfig &&
           !touchesAny(prior, changedPaths)) {
         results.set(p, prior);
         continue;
       }
       const project = standaloneProject(p, this.opts.workspaceRoot);
       project.allowJavascript = inheritsJavascript(config, p);
-      results.set(project.name, await this.analyzeProject(project, true, token));
+      const analysis = await this.analyzeProject(project, true, token);
+      results.set(project.name, skipped ? {...analysis, skipped, messages: []} : analysis);
       rerun.add(project.name);
     }
 
@@ -441,6 +445,32 @@ export class Analyzer {
     if (this.inFlight === token) this.inFlight = undefined;
     this.onDiagnostics?.(result);
     this.notifySettled();
+  }
+
+  /** Whether `file` belongs to a conditional branch some run did not take. */
+  private namedBySkippedInclude(
+      results: ReadonlyMap<string, ProjectAnalysis>, file: string): boolean {
+    const {readText} = this.makeCallbacks(new Set());
+    for (const {project, inactiveRegions, touchedFiles} of results.values()) {
+      for (const includer of touchedFiles) {
+        const regions = inactiveRegions.forFile(includer);
+        if (!regions.length) continue;
+        let lines: string[];
+        try {
+          lines = readText('', includer).split('\n');
+        } catch {
+          continue;
+        }
+        const bases = [dirOf(includer), ...project.includePaths];
+        for (const {startLine, endLine} of regions) {
+          for (const line of lines.slice(startLine - 1, endLine)) {
+            const name = INCLUDE_LINE.exec(line)?.[1];
+            if (name && bases.some(b => joinDir(b, toPosix(name)) === file)) return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /** Assemble one project. */
@@ -527,7 +557,7 @@ export class Analyzer {
 
     // Anchored since `bucketMessages` drops anything without a location.
     return {project, index, macros, inactiveRegions, touchedFiles: touched, standalone,
-            missedFiles, listedDirs, modules, moduleMessages,
+            skipped: false, missedFiles, listedDirs, modules, moduleMessages,
             messages: messages.map(m => anchorToProject(m, project)),
             ramSegments: collectRamSegments(project, modules)};
   }
@@ -584,7 +614,7 @@ export class Analyzer {
 
     for (const analysis of result.projects.values()) {
       if (!analysis.touchedFiles.has(file)) continue;
-      if (!analysis.modules.length) continue;
+      if (analysis.skipped || !analysis.modules.length) continue;
       if (!hasMemoryLayout(analysis)) continue;
       let messages: AssemblerMessage[];
       try {
@@ -655,6 +685,8 @@ export class Analyzer {
  * unbounded message list on every keystroke.
  */
 const DEFAULT_LSP_ERROR_LIMIT = 1000;
+
+const INCLUDE_LINE = /^\s*\.include\s+"([^"]+)"/i;
 
 /** Collects every project's messages into one publishable result. */
 function buildResult(projects: ReadonlyMap<string, ProjectAnalysis>): AnalysisResult {

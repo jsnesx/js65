@@ -709,6 +709,19 @@ describe('analyzer', () => {
     expect(await refused('/elsewhere/tool.s', true)).toBe(true);
   });
 
+  it('stays quiet about a file only a skipped .include names', async () => {
+    const result = await runAnalyzer(new MemFs(), [
+      {path: '/proj/main.s', text: '.ifdef MMC5\n  .include "mmc5.s"\n.endif\n'},
+      {path: '/proj/inc/mmc5.s', text: '  farcall nowhere\n'},
+    ], {
+      rootDir: '/proj',
+      json: JSON.stringify(
+          {projects: [{name: 'main', sources: ['main.s'], includePaths: ['inc']}]}),
+    });
+    expect(result.projects.get('/proj/inc/mmc5.s')?.skipped).toBe(true);
+    expect([...result.diagnostics.values()].flat()).toEqual([]);
+  });
+
   it('honors allowJavascript so .jsbegin blocks do not error in the editor', async () => {
     const fs = new MemFs();
     const code = '.jsbegin\na.byte(1);\n.jsend\n';
