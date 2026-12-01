@@ -722,6 +722,24 @@ describe('analyzer', () => {
     expect([...result.diagnostics.values()].flat()).toEqual([]);
   });
 
+  it('shows the base ROM to JavaScript blocks and to the link', async () => {
+    const code = '.segment "CODE" :size $10 :mem $8000 :off 0 :out "%O"\n' +
+                 '.jsbegin\nif (baserom[0] !== 65) throw new Error("no rom");\n.jsend\n';
+    const fs = new MemFs();
+    fs.add('/proj/js65.json', JSON.stringify({projects: [
+      {name: 'main', sources: ['main.s'], baseRom: 'base.nes', allowJavascript: true},
+    ]}));
+    fs.add('/proj/main.s', code);
+    fs.add('/proj/base.nes', 'A'.repeat(16));
+    const analyzer = new Analyzer({workspaceRoot: '/proj', debounceMs: 0, fsImpl: fs.sync as any});
+    analyzer.setProject(analyzer.discoverProject('/proj/js65.json'));
+    analyzer.open(pathToUri('/proj/main.s'), code, 1);
+    await analyzer.settled();
+    const linked = await analyzer.linkSaved(pathToUri('/proj/main.s'));
+    expect([...linked!.diagnostics.values()].flat().map(messageOf)).toEqual([]);
+    expect(analyzer.getProject('main')!.touchedFiles.has('/proj/base.nes')).toBe(true);
+  });
+
   it('honors allowJavascript so .jsbegin blocks do not error in the editor', async () => {
     const fs = new MemFs();
     const code = '.jsbegin\na.byte(1);\n.jsend\n';

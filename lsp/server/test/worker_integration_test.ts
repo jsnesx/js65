@@ -463,6 +463,18 @@ describe('lsp file cache', () => {
     }
   });
 
+  it('snapshots the base ROM', () => {
+    const {root, cleanup} = makeProject({'base.nes': 'rom'});
+    try {
+      const config = loadProject(findProjectFile(path.join(root, 'main.s'))!);
+      const rom = toPosix(path.join(root, 'base.nes'));
+      config.projects[0].baseRom = rom;
+      expect(buildSnapshot(config).has(rom)).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('pushes only the edited entry, not the whole project', () => {
     const {root, cleanup} = makeProject({
       'extra1.inc': 'A = 1\n', 'extra2.inc': 'B = 2\n', 'extra3.inc': 'C = 3\n',
