@@ -692,6 +692,23 @@ describe('analyzer', () => {
     });
   });
 
+  it('lets a standalone file run JavaScript only if the workspace config does', async () => {
+    const code = '.jsbegin\na.byte(1);\n.jsend\n';
+    const refused = async (path: string, allowJavascript: boolean) => {
+      const result = await runAnalyzer(new MemFs(), [{path, text: code}], {
+        rootDir: '/proj',
+        json: JSON.stringify(
+            {projects: [{name: 'main', sources: ['main.s'], allowJavascript}]}),
+        extraFiles: {'main.s': '  rts\n'},
+      });
+      return [...result.diagnostics.values()].flat()
+          .some(d => /allow-javascript/.test(messageOf(d)));
+    };
+    expect(await refused('/proj/tool.s', true)).toBe(false);
+    expect(await refused('/proj/tool.s', false)).toBe(true);
+    expect(await refused('/elsewhere/tool.s', true)).toBe(true);
+  });
+
   it('honors allowJavascript so .jsbegin blocks do not error in the editor', async () => {
     const fs = new MemFs();
     const code = '.jsbegin\na.byte(1);\n.jsend\n';

@@ -423,6 +423,7 @@ export class Analyzer {
         continue;
       }
       const project = standaloneProject(p, this.opts.workspaceRoot);
+      project.allowJavascript = inheritsJavascript(config, p);
       results.set(project.name, await this.analyzeProject(project, true, token));
       rerun.add(project.name);
     }
@@ -667,6 +668,12 @@ function buildResult(projects: ReadonlyMap<string, ProjectAnalysis>): AnalysisRe
 
 function touchesAny(analysis: ProjectAnalysis, paths: ReadonlySet<string>): boolean {
   return [...paths].some(p => dependsOn(analysis, p));
+}
+
+/** Only files beside a `js65.json` that already runs JavaScript may. */
+function inheritsJavascript(config: Js65Config | undefined, file: string): boolean {
+  return !!config && file.startsWith(`${config.rootDir}/`) &&
+      config.projects.some(p => p.allowJavascript);
 }
 
 /** Whether a change to `path` could alter this run's outcome. */
