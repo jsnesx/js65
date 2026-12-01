@@ -46,6 +46,8 @@ export interface ProjectAnalysis {
   /** Per-module messages, kept so the late pass can discard a replayed module's. */
   readonly moduleMessages: readonly (readonly AssemblerMessage[])[];
   readonly ramSegments: ReadonlySet<string>;
+  /** What this run reported, republished while the project is not rerun. */
+  readonly messages: readonly AssemblerMessage[];
 }
 
 export interface AnalysisResult {
@@ -97,7 +99,9 @@ export class Analyzer {
   private lastResult: AnalysisResult | undefined;
   /** The assembly pass behind lastResult, so relinking does not stack diagnostics. */
   private assembledResult: AnalysisResult | undefined;
-  /** Each project's latest link messages since that assembly pass. */
+  /** The config assembledResult was built against. */
+  private analyzedConfig: Js65Config | undefined;
+  /** Each project's latest link messages since it was last assembled. */
   private linkMessages = new Map<string, AssemblerMessage[]>();
   /** Pending debounce + cancellation state. */
   private pending: PendingRun | undefined;
@@ -350,56 +354,59 @@ export class Analyzer {
   private async run(changedPaths: ReadonlySet<string>, token: CancelToken): Promise<void> {
     if (token.aborted) return;
     const config = this.project;
-    const toRun = this.pickProjectsToRun(config, changedPaths);
-    const diagnostics = new Map<string, Diagnostic[]>();
-    const projectResults = new Map<string, ProjectAnalysis>();
-    const touchedUris = new Set<string>();
+    const previous: ReadonlyMap<string, ProjectAnalysis> =
+        this.assembledResult?.projects ?? new Map();
+    const results = new Map<string, ProjectAnalysis>();
+    const rerun = new Set<string>();
 
-    const uriOf = (p: string) => pathToUri(p);
-
-    for (const {project, standalone} of toRun) {
-      if (token.aborted) return;
-      const analysis = await this.analyzeProject(project, standalone, token, diagnostics,
-                                                 touchedUris, uriOf);
-      projectResults.set(project.name, analysis);
+    // Results from before a config reload describe projects that are gone.
+    for (const [name, analysis] of previous) {
+      if (!analysis.standalone && config?.projects.includes(analysis.project)) {
+        results.set(name, analysis);
+      }
     }
 
-    // Check any opened files outside of the current project. If they are open and not
-    // in the project, then compile them as standalone, in order to get *some* analysis
-    // and also check to see if this includes something we have seen before
-    if (config) {
-      for (const p of changedPaths) {
-        if (token.aborted) return;
-        if (!this.openDocs.has(p)) continue; // closed files have no editor to publish to
-        if (isCoveredBy(projectResults, p)) continue;
-        const project = standaloneProject(p, this.opts.workspaceRoot);
-        if (projectResults.has(project.name)) continue;
-        const analysis = await this.analyzeProject(project, true, token, diagnostics,
-                                                   touchedUris, uriOf);
-        projectResults.set(project.name, analysis);
+    for (const project of this.pickProjectsToRun(config, changedPaths, results, previous)) {
+      if (token.aborted) return;
+      results.set(project.name, await this.analyzeProject(project, false, token));
+      rerun.add(project.name);
+    }
+
+    // Open files no project reads still get *some* analysis, as standalone programs.
+    for (const p of this.openDocs.keys()) {
+      if (token.aborted) return;
+      if (isCoveredBy(results, p)) continue;
+      const prior = previous.get(p);
+      if (prior?.standalone && config === this.analyzedConfig &&
+          !touchesAny(prior, changedPaths)) {
+        results.set(p, prior);
+        continue;
       }
+      const project = standaloneProject(p, this.opts.workspaceRoot);
+      results.set(project.name, await this.analyzeProject(project, true, token));
+      rerun.add(project.name);
     }
 
     // A newer pass superseded this one while it was awaiting the assembler.
     if (token.aborted) return;
 
-    const result: AnalysisResult = {diagnostics, projects: projectResults, touchedUris};
+    for (const name of this.linkMessages.keys()) {
+      if (rerun.has(name) || !results.has(name)) this.linkMessages.delete(name);
+    }
+    this.analyzedConfig = config;
+    this.assembledResult = buildResult(results);
+    const result = this.withLinkMessages(this.assembledResult);
     this.lastResult = result;
-    this.assembledResult = result;
-    this.linkMessages.clear();
     if (this.inFlight === token) this.inFlight = undefined;
     this.onDiagnostics?.(result);
     this.notifySettled();
   }
 
-  /** Assemble one project and bucket its messages. */
+  /** Assemble one project. */
   private async analyzeProject(
       project: Js65Project,
       standalone: boolean,
-      token: CancelToken,
-      diagnostics: Map<string, Diagnostic[]>,
-      touchedUris: Set<string>,
-      uriOf: (p: string) => string): Promise<ProjectAnalysis> {
+      token: CancelToken): Promise<ProjectAnalysis> {
     const touched = new Set<string>();
     // Seed with the entry sources so the include graph has roots even if
     // the assembler bails before reading anything.
@@ -474,15 +481,10 @@ export class Analyzer {
                   ...standaloneAutoImportWarnings(modules)];
     }
 
-    // Anything the assembler couldn't pin to a line still has to reach the
-    // editor: `bucketMessages` drops unlocated messages, so without this an
-    // error like a failed `.include` search publishes nothing at all and the
-    // file reads as clean.
-    bucketMessages(messages.map(m => anchorToProject(m, project)),
-                   diagnostics, touchedUris, uriOf);
-
+    // Anchored since `bucketMessages` drops anything without a location.
     return {project, index, macros, inactiveRegions, touchedFiles: touched, standalone,
             modules, moduleMessages,
+            messages: messages.map(m => anchorToProject(m, project)),
             ramSegments: collectRamSegments(project, modules)};
   }
 
@@ -560,80 +562,46 @@ export class Analyzer {
     }
     if (!linked) return undefined;
 
+    const merged = this.withLinkMessages(result);
+    this.lastResult = merged;
+    this.onDiagnostics?.(merged);
+    return merged;
+  }
+
+  /** The assembly diagnostics with the outstanding link ones layered over. */
+  private withLinkMessages(result: AnalysisResult): AnalysisResult {
     const diagnostics = new Map<string, Diagnostic[]>(
         [...result.diagnostics].map(([k, v]) => [k, [...v]]));
     const touchedUris = new Set(result.touchedUris);
     for (const messages of this.linkMessages.values()) {
       bucketMessages(messages, diagnostics, touchedUris, p => pathToUri(p));
     }
-
-    const merged: AnalysisResult = {diagnostics, projects: result.projects, touchedUris};
-    this.lastResult = merged;
-    this.onDiagnostics?.(merged);
-    return merged;
+    return {diagnostics, projects: result.projects, touchedUris};
   }
 
   /**
-   * Decide which projects need to reassemble given a set of changed paths.
-   *
-   * - If we have a config, run every project that directly owns the path, plus
-   *   every project whose previous run touched it (include-graph invalidation).
-   * - If a path is unknown to any project (orphan `.inc`), conservatively rerun
-   *   all projects until per-project include graphs land.
-   * - Without a config, every changed file is its own standalone project.
+   * Decide which configured projects need to reassemble: those that own or
+   * last read a changed path, and any whose result a config reload dropped.
+   * A path no project owns also runs every project without a result.
    */
-  private pickProjectsToRun(config: Js65Config | undefined, changed: ReadonlySet<string>):
-      Array<{project: Js65Project, standalone: boolean}> {
-    const out: Array<{project: Js65Project, standalone: boolean}> = [];
-    if (!config) {
-      for (const p of changed) {
-        out.push({project: standaloneProject(p, this.opts.workspaceRoot), standalone: true});
-      }
-      return out;
-    }
-    const seen = new Set<string>();
-    const anyOrphan = new Set<string>();
+  private pickProjectsToRun(
+      config: Js65Config | undefined, changed: ReadonlySet<string>,
+      current: ReadonlyMap<string, ProjectAnalysis>,
+      previous: ReadonlyMap<string, ProjectAnalysis>): Js65Project[] {
+    if (!config) return [];
+    const out = new Set<Js65Project>();
     for (const p of changed) {
-      const posix = toPosix(p);
-      const owners = projectsOwningFile(config, posix);
-      if (owners.length) {
-        for (const u of owners) {
-          if (seen.has(u.name)) continue;
-          seen.add(u.name);
-          out.push({project: u, standalone: false});
-        }
-      } else {
-        anyOrphan.add(posix);
-      }
-    }
-    // If we've already run at least once, consult the include graph for which
-    // projects actually include each orphan path.
-    if (anyOrphan.size && this.lastResult) {
-      for (const analysis of this.lastResult.projects.values()) {
-        if (seen.has(analysis.project.name)) continue;
-        if ([...anyOrphan].some(p => analysis.touchedFiles.has(p))) {
-          seen.add(analysis.project.name);
-          out.push({project: analysis.project, standalone: analysis.standalone});
-        }
-      }
-    }
-    // No prior result + orphans + config present: rebuild everything, since
-    // we don't yet know which projects include what.
-    if (anyOrphan.size && !this.lastResult) {
+      const owners = projectsOwningFile(config, p);
+      for (const u of owners) out.add(u);
       for (const u of config.projects) {
-        if (seen.has(u.name)) continue;
-        seen.add(u.name);
-        out.push({project: u, standalone: false});
+        const analysis = current.get(u.name);
+        if (analysis ? analysis.touchedFiles.has(p) : !owners.length) out.add(u);
       }
     }
-    // If we got nothing (e.g. changed paths are all closed), still rebuild any
-    // projects we previously knew about so cleared diagnostics propagate.
-    if (!out.length && this.lastResult) {
-      for (const analysis of this.lastResult.projects.values()) {
-        out.push({project: analysis.project, standalone: analysis.standalone});
-      }
+    for (const u of config.projects) {
+      if (previous.get(u.name)?.standalone === false && !current.has(u.name)) out.add(u);
     }
-    return out;
+    return config.projects.filter(u => out.has(u));
   }
 }
 
@@ -643,6 +611,20 @@ export class Analyzer {
  * unbounded message list on every keystroke.
  */
 const DEFAULT_LSP_ERROR_LIMIT = 1000;
+
+/** Collects every project's messages into one publishable result. */
+function buildResult(projects: ReadonlyMap<string, ProjectAnalysis>): AnalysisResult {
+  const diagnostics = new Map<string, Diagnostic[]>();
+  const touchedUris = new Set<string>();
+  for (const analysis of projects.values()) {
+    bucketMessages(analysis.messages, diagnostics, touchedUris, p => pathToUri(p));
+  }
+  return {diagnostics, projects, touchedUris};
+}
+
+function touchesAny(analysis: ProjectAnalysis, paths: ReadonlySet<string>): boolean {
+  return [...paths].some(p => analysis.touchedFiles.has(p));
+}
 
 /** True if any completed project analysis actually read this file. */
 function isCoveredBy(projects: ReadonlyMap<string, ProjectAnalysis>, file: string): boolean {

@@ -592,6 +592,65 @@ describe('analyzer', () => {
     expect(header.filter(d => /hex/i.test(messageOf(d)))).toHaveLength(1);
   });
 
+  describe('results across passes', () => {
+    function twoProjects() {
+      const fs = new MemFs();
+      fs.add('/proj/js65.json', JSON.stringify({projects: [
+        {name: 'tools', sources: ['tools.s']},
+        {name: 'game', sources: ['game.s'], includePaths: ['.']},
+      ]}));
+      fs.add('/proj/tools.s', '  bogusinstr\n');
+      fs.add('/proj/game.s', 'SHARED = 1\n.include "reset.s"\n');
+      fs.add('/proj/reset.s', '  lda #SHARED\n');
+      const analyzer = new Analyzer({workspaceRoot: '/proj', debounceMs: 0, fsImpl: fs.sync as any});
+      analyzer.setProject(analyzer.discoverProject('/proj/js65.json'));
+      const open = async (name: string) => {
+        const path = `/proj/${name}`;
+        analyzer.open(pathToUri(path), fs.sync.readFileSync(path), 1);
+        await analyzer.settled();
+        return analyzer.getResult()!;
+      };
+      return {fs, analyzer, open};
+    }
+
+    const errorsIn = (result: AnalysisResult, name: string) =>
+        (result.diagnostics.get(pathToUri(`/proj/${name}`)) ?? []).map(messageOf);
+
+    it('runs an unrun project before treating its include as standalone', async () => {
+      const {open} = twoProjects();
+      await open('tools.s');
+      const result = await open('reset.s');
+      expect([...result.projects.keys()].sort()).toEqual(['game', 'tools']);
+      expect(errorsIn(result, 'reset.s')).toEqual([]);
+    });
+
+    it('keeps the diagnostics of a project it did not rerun', async () => {
+      const {open} = twoProjects();
+      await open('tools.s');
+      const result = await open('game.s');
+      expect(errorsIn(result, 'tools.s')).toEqual(['Bad mnemonic: bogusinstr']);
+    });
+
+    it('keeps earlier results after a config reload', async () => {
+      const {analyzer, open} = twoProjects();
+      await open('tools.s');
+      analyzer.setProject(analyzer.discoverProject('/proj/js65.json'));
+      await analyzer.settled();
+      expect(errorsIn(analyzer.getResult()!, 'tools.s')).toHaveLength(1);
+    });
+
+    it('drops a standalone result when its file closes', async () => {
+      const {fs, analyzer, open} = twoProjects();
+      fs.add('/proj/scratch.s', '  bogusinstr\n');
+      await open('scratch.s');
+      analyzer.close(pathToUri('/proj/scratch.s'));
+      await analyzer.settled();
+      const result = analyzer.getResult()!;
+      expect(result.projects.has('/proj/scratch.s')).toBe(false);
+      expect(errorsIn(result, 'scratch.s')).toEqual([]);
+    });
+  });
+
   it('honors allowJavascript so .jsbegin blocks do not error in the editor', async () => {
     const fs = new MemFs();
     const code = '.jsbegin\na.byte(1);\n.jsend\n';
