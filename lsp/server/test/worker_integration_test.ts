@@ -640,6 +640,26 @@ describe('lsp file cache', () => {
     }
   });
 
+  it('watches a workspace that sits under a hidden or output directory', () => {
+    const {root, cleanup} = makeProject();
+    try {
+      const workspace = path.join(root, '.hidden', 'build', 'proj');
+      mkdirSync(path.join(workspace, 'bin'), {recursive: true});
+      const {sink, deltas} = recordingSink();
+      const sync = new FileSync(sink);
+      sync.loadProject(undefined, workspace);
+
+      for (const name of ['new.inc', path.join('bin', 'skipped.inc')]) {
+        writeFileSync(path.join(workspace, name), 'A = 1\n');
+        sync.push(path.join(workspace, name));
+      }
+      expect(deltas.flatMap(d => [...d.upserts.keys()]))
+          .toEqual([toPosix(path.join(workspace, 'new.inc'))]);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('reads every entry as bytes and decodes only when text is asked for', () => {
     const {root, cleanup} = makeProject();
     try {
