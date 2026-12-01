@@ -140,6 +140,8 @@ export interface Segment {
   bss?: boolean;
   /** Placed at `:mem` on top of whatever else is there without claiming the space */
   overwrite?: boolean;
+  /** Declared `:ro` (true) or `:rw` (false) for the dbg file */
+  readOnly?: boolean;
   /** Emit START/SIZE/LAST/LOAD/RUN/FILEOFFS symbols */
   define?: boolean;
   /** Drop the segment entirely if no chunks land in it. */
@@ -211,7 +213,7 @@ export namespace Segment {
 // }
 
 /** Bump whenever we touch this file */
-export const MODULE_FORMAT_VERSION = 7;
+export const MODULE_FORMAT_VERSION = 8;
 
 /** A first pass size guess for an import whose addrsize the linker may know better. */
 export interface LateAssemblySizeQuery {
