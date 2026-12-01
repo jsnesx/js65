@@ -543,9 +543,14 @@ export class Analyzer {
       }
       const result = assemble(inputs, {...asmOpts, baseRom}, callbacks, undefined,
                               token.signal);
-      messages = [...result.messages];
+      // A module that blew up outright has messages but no group of its own.
+      const grouped = new Set(result.moduleMessages.flat());
+      const hidden = new Set([...result.moduleMessages,
+                              result.messages.filter(m => !grouped.has(m))]
+          .flatMap(followOnErrors));
+      messages = result.messages.filter(m => !hidden.has(m));
       modules = result.modules;
-      moduleMessages = result.moduleMessages;
+      moduleMessages = result.moduleMessages.map(g => g.filter(m => !hidden.has(m)));
     } catch (err) {
       messages = [internalErrorMessage(err, project)];
     }
@@ -553,7 +558,10 @@ export class Analyzer {
     // Before the standalone downgrade, since replay's import branch resolves
     // names the regex would otherwise downgrade.
     if (this.opts.latePass !== false && modules.length) {
-      const late = this.runLatePass(project, modules, moduleMessages,
+      // Replaying a module with a failed block would bring the cascade back.
+      const replayable = modules.map((m, i) =>
+          moduleMessages[i]?.some(isJsFailure) ? {...m, lateAssembly: undefined} : m);
+      const late = this.runLatePass(project, replayable, moduleMessages,
                                     {index, macros, inactiveRegions}, token.signal);
       if (late) {
         messages = late.messages;
@@ -628,6 +636,7 @@ export class Analyzer {
     for (const analysis of result.projects.values()) {
       if (!analysis.touchedFiles.has(file)) continue;
       if (analysis.skipped || !analysis.modules.length) continue;
+      if (analysis.messages.some(isJsFailure)) continue;
       if (!hasMemoryLayout(analysis)) continue;
       let messages: AssemblerMessage[];
       try {
@@ -701,6 +710,22 @@ export class Analyzer {
 const DEFAULT_LSP_ERROR_LIMIT = 1000;
 
 const INCLUDE_LINE = /^\s*\.include\s+"([^"]+)"/i;
+
+/** The messages `jspreprocessor.ts` fails with. */
+const JS_FAILURE = new RegExp(
+    '^(JavaScript block failed|This frontend has no JavaScript engine|' +
+    'Could not (find|read) \\.js|Unknown \\.jsmodule|\\.jsinput |\\.js\\w+ requires )');
+
+function isJsFailure(msg: AssemblerMessage): boolean {
+  return msg.level === 'error' && JS_FAILURE.test(msg.message);
+}
+
+/** The errors reported after a module's first JavaScript failure. */
+function followOnErrors(messages: readonly AssemblerMessage[]): AssemblerMessage[] {
+  const first = messages.findIndex(isJsFailure);
+  if (first < 0) return [];
+  return messages.slice(first + 1).filter(m => m.level === 'error' && !isJsFailure(m));
+}
 
 /** Collects every project's messages into one publishable result. */
 function buildResult(projects: ReadonlyMap<string, ProjectAnalysis>): AnalysisResult {
