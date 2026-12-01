@@ -1715,9 +1715,9 @@ describe('Assembler', function() {
       }]);
     });
 
-    it('should ignore ld65 read-only attributes', function() {
+    it('should record ld65 read-only attributes', function() {
       const m = assembleModule(`.segment "ROM" :mem $8000 :size $10 :ro\n`);
-      expect(m.segments).toEqual([{name: 'ROM', memory: 0x8000, size: 0x10}]);
+      expect(m.segments).toEqual([{name: 'ROM', memory: 0x8000, size: 0x10, readOnly: true}]);
     });
 
     it('should reject a non-power-of-two alignment', function() {
@@ -2133,10 +2133,10 @@ lda bar
       expect(m.segments![0].bank).toBe(3);
     });
 
-    it('should ignore ld65 read-only attributes', function() {
-      const m = assembleModule(`.segment $8000 :size $10 :ro\n`);
+    it('should record ld65 read-only attributes', function() {
+      const m = assembleModule(`.segment $8000 :size $10 :rw\n`);
       expect(m.segments![0]).toEqual(
-          {name: m.segments![0].name, memory: 0x8000, size: 0x10});
+          {name: m.segments![0].name, memory: 0x8000, size: 0x10, readOnly: false});
     });
 
     it('should bind following data to the generated segment', function() {

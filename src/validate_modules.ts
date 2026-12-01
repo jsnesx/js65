@@ -408,6 +408,8 @@ function validateSegment(v: unknown, path: string): Segment {
   if (loadMem !== undefined) out.loadMem = loadMem;
   const bss = optBoolean(v.bss, `${path}.bss`);
   if (bss !== undefined) out.bss = bss;
+  const readOnly = optBoolean(v.readOnly, `${path}.readOnly`);
+  if (readOnly !== undefined) out.readOnly = readOnly;
   const define = optBoolean(v.define, `${path}.define`);
   if (define !== undefined) out.define = define;
   const optional = optBoolean(v.optional, `${path}.optional`);

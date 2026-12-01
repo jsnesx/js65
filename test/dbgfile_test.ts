@@ -324,6 +324,12 @@ describe('module debug tables', () => {
     expect(back.chunks![0].debugRuns).toEqual(m.chunks![0].debugRuns);
   });
 
+  it('keeps :ro and :rw through an object file', () => {
+    const m = build('.segment "A" :ro\n.segment "B" :rw\n', false);
+    const back = deserializeObjectFile(serializeObjectFile(m));
+    expect(back.segments!.map(s => s.readOnly)).toEqual([true, false]);
+  });
+
   it('is dropped when the object file strips debug info', () => {
     const m = build('nop\n');
     const back = deserializeObjectFile(serializeObjectFile(m, false));
@@ -423,21 +429,38 @@ describe('dbg writer', () => {
   });
 
   // ld65 marks an untyped segment rw
-  it('marks a source segment that runs in RAM as rw', () => {
+  function diskTypes(hdr = '', dat = '', prg = '') {
     const src = [
       '.segment "DISK" :size $100 :fill :out',
-      '.segment "PRG" :mem $6000 :size $100',
-      '.segment "HDR" :load "DISK"', '.byte 3',
-      '.segment "DAT" :load "DISK" :run "PRG"', 'main: rts',
+      `.segment "PRG" :mem $6000 :size $100 ${prg}`,
+      `.segment "HDR" :load "DISK" ${hdr}`, '.byte 3',
+      `.segment "DAT" :load "DISK" :run "PRG" ${dat}`, 'main: rts',
     ].join('\n') + '\n';
     const r = compile([{type: 'source', code: src, name: 'a.s'}],
         {generateDebugInfo: true, generateDbgFile: true, outputName: 'd.fds',
          lint: {enabled: false}});
-    expect(r.messages.filter(x => x.level === 'error')).toEqual([]);
+    const errors = r.messages.filter(x => x.level === 'error').map(x => x.message);
+    if (errors.length) return errors;
     const d = parseDbg(new TextDecoder().decode(findOutput(r, 'debug')!.data));
-    const typeOf = (name: string) => d.segs.find(s => s.name === name)?.type;
-    expect([typeOf('HDR'), typeOf('DAT')]).toEqual(['ro', 'rw']);
     expect(d.segs.find(s => s.name === 'DAT')).toMatchObject({start: 0x6000, ooffs: 1});
+    return ['HDR', 'DAT'].map(name => d.segs.find(s => s.name === name)?.type);
+  }
+
+  it('marks a source segment that runs in RAM as rw', () => {
+    expect(diskTypes()).toEqual(['ro', 'rw']);
+  });
+
+  it('lets :ro and :rw override the default', () => {
+    expect(diskTypes(':rw', ':ro')).toEqual(['rw', 'ro']);
+    expect(diskTypes(':ro 0', ':rw 0')).toEqual(['rw', 'ro']);
+  });
+
+  it('takes the type from the run area when the segment has none', () => {
+    expect(diskTypes('', '', ':ro')).toEqual(['ro', 'ro']);
+  });
+
+  it('rejects a segment that is both :ro and :rw', () => {
+    expect(diskTypes(':ro :rw')).toEqual([expect.stringContaining('ro and rw conflict')]);
   });
 });
 

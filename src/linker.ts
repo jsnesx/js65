@@ -784,6 +784,8 @@ class LinkSegment {
   /** Whether chunks placed here may share bytes with identical data. */
   readonly dedupe: boolean;
   readonly isRam: boolean;
+  /** Declared `:ro`/`:rw`, if any. */
+  readonly readOnly: boolean|undefined;
   /**
    * Ranges relative to `memory`, sorted, that this segment's own chunks may be
    * placed in. Everything but the space handed to segments lowered into it,
@@ -808,6 +810,7 @@ class LinkSegment {
     this.addressing = segment.addressing ?? 2;
     this.size = segment.size ?? fail(`Size must be specified: ${name}`);
     this.isRam = LinkSegment.isRamSegment(segment);
+    this.readOnly = segment.readOnly;
     this.ramBase = ramBase;
     // For RAM segments, offset defaults to memory (so delta=0, org space = tracking space)
     this.offset = segment.offset ?? (this.isRam ? segment.memory ?? 0 : fail(`Offset must be specified: ${name}`));
@@ -2924,7 +2927,8 @@ class Link {
       const out: DbgSegment = {
         name, start: s.memory, size: extent.get(name) ?? 0,
         addrsize: ['default', 'zeropage', 'absolute', 'far', 'long'][s.addressing] ?? 'absolute',
-        readOnly: def ? def.declaredType === 'ro' || def.declaredType === 'overwrite' : !area.isRam,
+        readOnly: def ? def.declaredType === 'ro' || def.declaredType === 'overwrite' :
+            s.readOnly ?? area.readOnly ?? !area.isRam,
       };
       if (!s.isRam) {
         const file = s.out || '%O';

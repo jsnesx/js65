@@ -74,6 +74,15 @@ export class SegmentParser {
     return val !== 0;
   }
 
+  /** `:ro` xor `:rw` and prevent setting both */
+  parseAccess(tokens: Token[], key: string, prev: boolean|undefined): boolean {
+    const readOnly = this.parseFlag(tokens, key) === (key === 'ro');
+    if (prev !== undefined && prev !== readOnly) {
+      this.host.fail(`Segment attrs ro and rw conflict`, tokens[0]);
+    }
+    return readOnly;
+  }
+
   /** An alignment segment attribute which must be a positive power of two. */
   parseAlign(tokens: Token[], key: string): number {
     if (!tokens.length) this.host.fail(`Segment attr ${key} needs a value`);
@@ -138,8 +147,7 @@ export class SegmentParser {
           case 'overwrite': seg.overwrite = this.parseFlag(val, key); break;
           case 'dedupe': seg.dedupe = this.parseFlag(val, key); break;
           case 'default': seg.default = this.parseFlag(val, key); break;
-          // js65 has no read-only concept, so accept and ignore ld65's types.
-          case 'ro': case 'rw': break;
+          case 'ro': case 'rw': seg.readOnly = this.parseAccess(val, key, seg.readOnly); break;
           case 'mirror':
             seg.mirror = this.parseSegmentNameList(val, key, ts[1]);
             break;
@@ -224,6 +232,7 @@ export class SegmentParser {
     let fill: number|undefined;
     let bank: number|undefined;
     let bss = false;
+    let readOnly: boolean|undefined;
     let addressing: number|undefined;
     for (const [key, val] of Tokens.parseAttrList(ts, colon)) {
       const rejected = ANON_SEGMENT_ATTR_REASONS.get(key);
@@ -239,8 +248,7 @@ export class SegmentParser {
         case 'bank': bank = this.host.parseConst(val, 0); break;
         case 'zp': case 'zeropage': addressing = 1; bss = true; break;
         case 'bss': bss = this.parseFlag(val, key); break;
-        // js65 has no read-only concept, so accept and ignore ld65's types.
-        case 'ro': case 'rw': break;
+        case 'ro': case 'rw': readOnly = this.parseAccess(val, key, readOnly); break;
         default: this.host.fail(`Unknown segment attr: ${key}`, ts[0]);
       }
     }
@@ -256,6 +264,7 @@ export class SegmentParser {
       name: this.generateAnonSegmentName(memory, size), memory, size,
     };
     if (bss) seg.bss = true;
+    if (readOnly !== undefined) seg.readOnly = readOnly;
     if (addressing !== undefined) seg.addressing = addressing;
     if (bank !== undefined) seg.bank = bank;
     if (fill !== undefined) {
