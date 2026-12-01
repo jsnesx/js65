@@ -335,6 +335,30 @@ SmcStart:
       expect([...out.subarray(0, 9)]).toEqual([0xea, 0xea, 0x60, 0xad, 0x00, 0x01, 0x20, 0x10, 0x01]);
     });
 
+    it('should place a :load segment around an .org chunk in its area', function() {
+      const out = compileSource(`
+.segment "Whatever" :size $10 :off 0 :out :fill $ff
+.org $0
+.byte 1,2,3,4,5,6,7,8
+.segment "Loader" :load "Whatever"
+.byte 9,10,11,12,13,14,15,16
+`);
+      expect([...out.subarray(0, 16)]).toEqual(
+          [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    });
+
+    it('should carve a :load segment before an .org chunk it precedes', function() {
+      const out = compileSource(`
+.segment "Whatever" :size $10 :off 0 :out :fill $ff
+.org $8
+.byte 1,2,3,4
+.segment "Loader" :load "Whatever"
+.byte 9,10,11,12,13,14,15,16
+`);
+      expect([...out.subarray(0, 16)]).toEqual(
+          [9, 10, 11, 12, 13, 14, 15, 16, 1, 2, 3, 4, 0xff, 0xff, 0xff, 0xff]);
+    });
+
     it('should overlay a zp segment on bytes another zp segment uses', function() {
       const out = compileSource(`
 .segment "ZEROPAGE" :mem $0000 :size $0100 :zp
