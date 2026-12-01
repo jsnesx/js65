@@ -421,6 +421,24 @@ describe('dbg writer', () => {
       csym: 0, file: 2, lib: 0, line: 17, mod: 2, scope: 3, seg: 2, span: 12, sym: 5, type: 0,
     });
   });
+
+  // ld65 marks an untyped segment rw
+  it('marks a source segment that runs in RAM as rw', () => {
+    const src = [
+      '.segment "DISK" :size $100 :fill :out',
+      '.segment "PRG" :mem $6000 :size $100',
+      '.segment "HDR" :load "DISK"', '.byte 3',
+      '.segment "DAT" :load "DISK" :run "PRG"', 'main: rts',
+    ].join('\n') + '\n';
+    const r = compile([{type: 'source', code: src, name: 'a.s'}],
+        {generateDebugInfo: true, generateDbgFile: true, outputName: 'd.fds',
+         lint: {enabled: false}});
+    expect(r.messages.filter(x => x.level === 'error')).toEqual([]);
+    const d = parseDbg(new TextDecoder().decode(findOutput(r, 'debug')!.data));
+    const typeOf = (name: string) => d.segs.find(s => s.name === name)?.type;
+    expect([typeOf('HDR'), typeOf('DAT')]).toEqual(['ro', 'rw']);
+    expect(d.segs.find(s => s.name === 'DAT')).toMatchObject({start: 0x6000, ooffs: 1});
+  });
 });
 
 // Expected values were checked against ca65 -g and ld65 --dbgfile.
