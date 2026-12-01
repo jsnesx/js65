@@ -2084,8 +2084,12 @@ class Link {
                       start: number, end: number, owner: string) => {
       let i = list.length;
       while (i > 0 && list[i - 1][0] > start) i--;
-      list.splice(i, 0, [start, end, owner]);
+      const claim: [number, number, string] = [start, end, owner];
+      list.splice(i, 0, claim);
+      return claim;
     };
+    // Explicit addresses may still patch over these.
+    const orgClaims = new Set<[number, number, string]>();
     const claimedEnd = (seg: Segment): number => {
       let end = 0;
       for (const c of claims.get(seg.name) ?? []) end = Math.max(end, c[1]);
@@ -2120,8 +2124,8 @@ class Link {
       if (memory != null && seg.overwrite) {
         return start;
       } else if (memory != null) {
-        const hit = list.find(([s, e, owner]) =>
-            owner && s < start + size && start < e);
+        const hit = list.find(claim => !orgClaims.has(claim) &&
+            claim[2] && claim[0] < start + size && start < claim[1]);
         if (hit) {
           this.fail(`Segment ${seg.name} ($${size.toString(16)} bytes at $${
               start.toString(16)}) overlaps ${hit[2]} ($${
@@ -2152,6 +2156,13 @@ class Link {
     // Mapped segments that other segments are lowered into.
     const backing = new Set<string>(
         unmapped.flatMap(s => [s.load, s.run].filter(n => n != null)));
+    // Fixed .org chunks hold their address before anything is lowered around them.
+    for (const name of backing) {
+      for (const c of contents.get(name) ?? []) {
+        if (c.org != null && c.size > 0)
+          orgClaims.add(addClaim(claimsOf(name), c.org, c.org + c.size, name));
+      }
+    }
     // Source-declared :load segments carve their space before the area's own chunks.
     const allocOrder = this.allocationOrder(order);
     const inConfig = new Set(this.config?.segments.map(s => s.name));
