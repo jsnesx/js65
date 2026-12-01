@@ -10,7 +10,7 @@ import type {AssemblerMessage, SourceInfo} from '../../../src/error.ts';
 import {InactiveRegionIndex, MacroIndex, SymbolIndex} from '../../../src/lspindex.ts';
 import type {Module, Segment} from '../../../src/module.ts';
 import {buildLinkTimeEnv, mergeModuleSegments, replayModules} from '../../../src/assemblypass.ts';
-import {joinDir} from '../../../src/util.ts';
+import {dirOf, joinDir} from '../../../src/util.ts';
 import type {Diagnostic} from 'vscode-languageserver-protocol';
 
 import {
@@ -36,6 +36,10 @@ export interface ProjectAnalysis {
   readonly inactiveRegions: InactiveRegionIndex;
   /** Every source/.include/.incbin path the run touched used for invalidation. */
   readonly touchedFiles: ReadonlySet<string>;
+  /** Paths the run looked for and did not find. */
+  readonly missedFiles: ReadonlySet<string>;
+  /** Directories the run listed to expand a glob. */
+  readonly listedDirs: ReadonlySet<string>;
   /** True if the project was assembled in standalone (no `js65.json`) mode. */
   readonly standalone: boolean;
   /**
@@ -125,8 +129,18 @@ export class Analyzer {
     this.cache.reset(snapshot);
   }
 
+  /** Apply watched-file changes and reanalyze whatever depends on them. */
   applyFileDelta(delta: FileDelta): void {
+    const changed = [...delta.deletes];
+    for (const [path, content] of delta.upserts) {
+      // Saves report files whose contents we may already hold.
+      if (!sameContent(this.cache.get(path), content)) changed.push(path);
+    }
     this.cache.apply(delta);
+    const results = [...this.assembledResult?.projects.values() ?? []];
+    const stale = changed.map(toPosix).filter(
+        p => !this.openDocs.has(p) && results.some(a => dependsOn(a, p)));
+    if (stale.length) this.schedule(stale);
   }
 
   /** Replace the current project such as when `js65.json` changes. */
@@ -288,6 +302,32 @@ export class Analyzer {
     };
   }
 
+  /** Record the lookups that came up empty, so creating those files counts. */
+  private trackLookups(cb: FileCallbacks, missed: Set<string>,
+                       listed: Set<string>): FileCallbacks {
+    const note = (bases: readonly string[], name: string, hit = bases.length) => {
+      for (const base of bases.slice(0, hit)) {
+        missed.add(joinDir(toPosix(base), toPosix(name)));
+      }
+    };
+    return {
+      resolveText: (bases, name) => {
+        const found = cb.resolveText(bases, name);
+        note(bases, name, found?.baseIndex);
+        return found;
+      },
+      resolveBinary: (bases, name) => {
+        const found = cb.resolveBinary(bases, name);
+        note(bases, name, found?.baseIndex);
+        return found;
+      },
+      listDir: cb.listDir && (dir => {
+        listed.add(toPosix(dir));
+        return cb.listDir!(dir);
+      }),
+    };
+  }
+
   /** Ensure a project is loaded for the given file, lazy-loading if needed. */
   private ensureProjectFor(absFile: string): void {
     if (this.project !== undefined) return; // explicit set or already-missing
@@ -434,7 +474,10 @@ export class Analyzer {
       // way the projects around it do.
       lint: this.project?.lint,
     };
-    const callbacks = this.makeCallbacks(touched);
+    const files = this.makeCallbacks(touched);
+    const missedFiles = new Set<string>();
+    const listedDirs = new Set<string>();
+    const callbacks = this.trackLookups(files, missedFiles, listedDirs);
 
     // Any file in the project may be missing (a typo'd path in js65.json, or a
     // source deleted while the editor is open). Reading them inside the try
@@ -452,7 +495,7 @@ export class Analyzer {
           // Hand the assembler a POSIX path so the index/diagnostics line up
           // with what `touched` and `openDocs` already keyed on.
           name: posix,
-          code: callbacks.readText('', posix),
+          code: files.readText('', posix),
         });
       }
       const result = assemble(inputs, asmOpts, callbacks, undefined, token.signal);
@@ -483,7 +526,7 @@ export class Analyzer {
 
     // Anchored since `bucketMessages` drops anything without a location.
     return {project, index, macros, inactiveRegions, touchedFiles: touched, standalone,
-            modules, moduleMessages,
+            missedFiles, listedDirs, modules, moduleMessages,
             messages: messages.map(m => anchorToProject(m, project)),
             ramSegments: collectRamSegments(project, modules)};
   }
@@ -595,7 +638,7 @@ export class Analyzer {
       for (const u of owners) out.add(u);
       for (const u of config.projects) {
         const analysis = current.get(u.name);
-        if (analysis ? analysis.touchedFiles.has(p) : !owners.length) out.add(u);
+        if (analysis ? dependsOn(analysis, p) : !owners.length) out.add(u);
       }
     }
     for (const u of config.projects) {
@@ -623,7 +666,24 @@ function buildResult(projects: ReadonlyMap<string, ProjectAnalysis>): AnalysisRe
 }
 
 function touchesAny(analysis: ProjectAnalysis, paths: ReadonlySet<string>): boolean {
-  return [...paths].some(p => analysis.touchedFiles.has(p));
+  return [...paths].some(p => dependsOn(analysis, p));
+}
+
+/** Whether a change to `path` could alter this run's outcome. */
+function dependsOn(analysis: ProjectAnalysis, path: string): boolean {
+  if (analysis.touchedFiles.has(path) || analysis.missedFiles.has(path)) return true;
+  // A `**` glob can match below any directory it listed.
+  for (let dir = dirOf(path); dir; dir = dirOf(dir)) {
+    if (analysis.listedDirs.has(dir)) return true;
+  }
+  return false;
+}
+
+function sameContent(a: string | Uint8Array | undefined,
+                     b: string | Uint8Array): boolean {
+  if (a === undefined) return false;
+  if (typeof a === 'string' || typeof b === 'string') return a === b;
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
 }
 
 /** True if any completed project analysis actually read this file. */
