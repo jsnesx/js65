@@ -651,6 +651,47 @@ describe('analyzer', () => {
     });
   });
 
+  describe('watched file changes', () => {
+    async function pushed(main: string) {
+      const analyzer = new Analyzer({workspaceRoot: '/proj', debounceMs: 0});
+      analyzer.setFiles(new Map([['/proj/main.s', main]]));
+      const config = parseProject('/proj/js65.json', JSON.stringify({projects: [
+        {name: 'main', sources: ['main.s'], includePaths: ['.'], allowJavascript: true},
+      ]}));
+      config.projects[0].sources = ['/proj/main.s'];
+      analyzer.setProject(config);
+      analyzer.open(pathToUri('/proj/main.s'), main, 1);
+      await analyzer.settled();
+      let passes = 0;
+      analyzer.onDiagnostics = () => { passes++; };
+      const change = async (upserts: Array<[string, string]>, deletes: string[] = []) => {
+        analyzer.applyFileDelta({upserts: new Map(upserts), deletes});
+        await analyzer.settled();
+        return [...analyzer.getResult()!.diagnostics.values()].flat().map(messageOf);
+      };
+      return {change, passes: () => passes};
+    }
+
+    it('clears a missing .incbin once the file appears, and restores it', async () => {
+      const {change} = await pushed('.incbin "data.bin"\n');
+      expect(await change([['/proj/data.bin', 'x']])).toEqual([]);
+      expect(await change([], ['/proj/data.bin'])).toHaveLength(1);
+    });
+
+    it('reruns when a file appears in a globbed directory', async () => {
+      const {change} = await pushed(
+          '.jsinput found, "data/*.txt"\n.jsbegin\n' +
+          'if (!found.length) throw new Error("empty");\n.jsend\n');
+      expect(await change([['/proj/data/new.txt', 'x']])).toEqual([]);
+    });
+
+    it('ignores files nothing depends on and unchanged contents', async () => {
+      const {change, passes} = await pushed('  rts\n');
+      await change([['/proj/other.s', 'x'], ['/proj/main.s', '  rts\n']]);
+      expect(passes()).toBe(0);
+    });
+  });
+
   it('honors allowJavascript so .jsbegin blocks do not error in the editor', async () => {
     const fs = new MemFs();
     const code = '.jsbegin\na.byte(1);\n.jsend\n';
